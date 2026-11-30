@@ -10,14 +10,16 @@ import {
     isFileMetaInformation,
     isGroupLength,
     itemDelimitation,
+    padToEvenLength,
     pipe,
     prependToArray,
     sequenceDelimitation,
 } from './base';
-import { CharacterSets, defaultCharacterSet } from './character-sets';
+import { CharacterSets } from './character-sets';
 import { collectFlow, collectFromTagPathsFlow } from './collect-flow';
 import { Detour } from './detour';
 import {
+    CharacterSetTracking,
     createFlow,
     DeferToPartFlow,
     dicomEndMarker,
@@ -334,60 +336,61 @@ export function toIndeterminateLengthSequences(): any {
     );
 }
 
+/**
+ * Convert all string values to UTF-8 corresponding to the DICOM character set ISO_IR 192. Elements of VR type LO,
+ * LT, PN, SH, ST or UT are decoded using the character set(s) in effect for the dataset or sequence item they belong
+ * to, and replaced by values encoded using UTF-8. The top-level SpecificCharacterSet is set to ISO_IR 192 (and
+ * inserted if missing). SpecificCharacterSet elements inside sequence items are removed, as items then inherit
+ * ISO_IR 192 from the top-level dataset.
+ *
+ * Changing element values will change and update the length of individual elements, but does not update group
+ * length elements and sequences and items with specified length. The recommended approach is to remove group
+ * length elements and make sure sequences and items have indeterminate length using appropriate flows.
+ */
 export function toUtf8Flow(): any {
     return pipe(
-        collectFromTagPathsFlow([TagTree.fromTag(Tag.SpecificCharacterSet)], 'toutf8'),
-        modifyFlow([], [new TagInsertion(TagPath.fromTag(Tag.SpecificCharacterSet), () => Buffer.from('ISO_IR 192'))]),
         createFlow(
-            new (class extends GroupLengthWarnings(InFragments(IdentityFlow)) {
-                private characterSets: CharacterSets = defaultCharacterSet;
+            new (class extends CharacterSetTracking(
+                GuaranteedDelimitationEvents(GuaranteedValueEvent(GroupLengthWarnings(InFragments(DeferToPartFlow)))),
+            ) {
                 private currentHeader: HeaderPart;
                 private currentValue: Buffer = emptyBuffer;
 
-                public onHeader(part: HeaderPart): DicomPart[] {
-                    if (part.length > 0 && CharacterSets.isVrAffectedBySpecificCharacterSet(part.vr)) {
-                        this.currentHeader = part;
-                        this.currentValue = emptyBuffer;
-                        return [];
-                    } else {
-                        this.currentHeader = undefined;
-                        return [part];
+                public onPart(part: DicomPart): DicomPart[] {
+                    if (part instanceof HeaderPart) {
+                        if (part.length > 0 && CharacterSets.isVrAffectedBySpecificCharacterSet(part.vr)) {
+                            this.currentHeader = part;
+                            this.currentValue = emptyBuffer;
+                            return [];
+                        } else {
+                            this.currentHeader = undefined;
+                            return [part];
+                        }
                     }
-                }
-
-                public onValueChunk(part: ValueChunk): DicomPart[] {
-                    if (this.currentHeader !== undefined && !this.inFragments) {
+                    if (part instanceof ValueChunk && this.currentHeader !== undefined && !this.inFragments) {
                         this.currentValue = concat(this.currentValue, part.bytes);
                         if (part.last) {
                             const header = this.currentHeader;
                             this.currentHeader = undefined;
-                            const newValue = Buffer.from(this.characterSets.decode(this.currentValue, header.vr));
-                            const newLength = newValue.length;
+                            const decoded: string = this.characterSets().decode(this.currentValue, header.vr);
+                            const newValue = padToEvenLength(
+                                Buffer.from(decoded.endsWith(' ') ? decoded.slice(0, -1) : decoded),
+                                header.vr,
+                            );
                             return [
-                                header.withUpdatedLength(newLength),
+                                header.withUpdatedLength(newValue.length),
                                 new ValueChunk(header.bigEndian, newValue, true),
                             ];
                         } else {
                             return [];
                         }
-                    } else {
-                        return [part];
-                    }
-                }
-
-                public onPart(part: DicomPart): DicomPart[] {
-                    if (part instanceof ElementsPart && part.label === 'toutf8') {
-                        if (part.elements.contains(Tag.SpecificCharacterSet)) {
-                            this.characterSets = CharacterSets.fromBytes(
-                                part.elements.bytesByTag(Tag.SpecificCharacterSet),
-                            );
-                        }
-                        return [];
                     }
                     return [part];
                 }
             })(),
         ),
+        modifyFlow([], [new TagInsertion(TagPath.fromTag(Tag.SpecificCharacterSet), () => Buffer.from('ISO_IR 192'))]),
+        tagFilter((tagPath) => tagPath.tag() !== Tag.SpecificCharacterSet || tagPath.isRoot()),
     );
 }
 
