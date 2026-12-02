@@ -1,6 +1,15 @@
 import assert from 'assert';
-import { concatv, indeterminateLength, item, itemDelimitation, pipe, sequenceDelimitation } from '../src/base';
 import {
+    concatv,
+    indeterminateLength,
+    item,
+    itemDelimitation,
+    pipe,
+    sequenceDelimitation,
+    tagToString,
+} from '../src/base';
+import {
+    CharacterSetTracking,
     createFlow,
     DeferToPartFlow,
     dicomEndMarker,
@@ -16,9 +25,11 @@ import {
     TagPathTracking,
 } from '../src/dicom-flow';
 import { toIndeterminateLengthSequences } from '../src/dicom-flows';
+import { Lookup } from '../src/lookup';
 import { parseFlow } from '../src/parse-flow';
 import {
     DicomPart,
+    HeaderPart,
     ItemDelimitationPart,
     SequenceDelimitationPart,
     SequencePart,
@@ -794,6 +805,79 @@ describe('DICOM flows with tag path tracking', () => {
 
         return util.testParts(bytes, pipe(parseFlow(), testFlow), () => {
             // do nothing
+        });
+    });
+});
+
+describe('DICOM flows with character set tracking', () => {
+    /** Passes all parts through, recording the character sets in effect at each element header. */
+    const recordCharacterSets = (recorded: [string, string][]): any =>
+        createFlow(
+            new (class extends CharacterSetTracking(
+                GuaranteedDelimitationEvents(GuaranteedValueEvent(InFragments(IdentityFlow))),
+            ) {
+                public onHeader(part: HeaderPart): DicomPart[] {
+                    recorded.push([Lookup.keywordOf(part.tag) || tagToString(part.tag), this.characterSets().charsets]);
+                    return super.onHeader(part);
+                }
+            })(),
+        );
+
+    it('should track character sets through nested sequences and items', () => {
+        const bytes = concatv(
+            data.element(Tag.SpecificCharacterSet, 'ISO_IR 101'),
+            data.studyDate(),
+            data.sequence(Tag.DerivationCodeSequence),
+            item(),
+            data.element(Tag.SpecificCharacterSet, 'ISO_IR 100'),
+            data.studyDate(),
+            data.sequence(Tag.DerivationCodeSequence),
+            item(),
+            data.studyDate(),
+            itemDelimitation(),
+            sequenceDelimitation(),
+            itemDelimitation(),
+            item(),
+            data.studyDate(),
+            itemDelimitation(),
+            item(),
+            data.element(Tag.SpecificCharacterSet, ''),
+            data.studyDate(),
+            itemDelimitation(),
+            sequenceDelimitation(),
+            data.patientNameJohnDoe(),
+        );
+
+        const recorded: [string, string][] = [];
+
+        return util.testParts(bytes, pipe(parseFlow(), recordCharacterSets(recorded)), () => {
+            assert.deepStrictEqual(recorded, [
+                ['SpecificCharacterSet', ''], // no SpecificCharacterSet yet, default
+                ['StudyDate', 'ISO_IR 101'], // set at root
+                ['SpecificCharacterSet', 'ISO_IR 101'], // new item inherits root until its own value is read
+                ['StudyDate', 'ISO_IR 100'], // overridden in item
+                ['StudyDate', 'ISO_IR 100'], // nested item inherits from enclosing item
+                ['StudyDate', 'ISO_IR 101'], // sibling item inherits from root
+                ['SpecificCharacterSet', 'ISO_IR 101'],
+                ['StudyDate', ''], // empty value means default, not inherited
+                ['PatientName', 'ISO_IR 101'], // back at root after the sequence
+            ]);
+        });
+    });
+
+    it('should handle SpecificCharacterSet values split into several chunks', () => {
+        const bytes = concatv(
+            data.element(Tag.SpecificCharacterSet, 'ISO 2022 IR 13\\ISO 2022 IR 87'),
+            data.studyDate(),
+        );
+
+        const recorded: [string, string][] = [];
+
+        return util.testParts(bytes, pipe(parseFlow(2), recordCharacterSets(recorded)), () => {
+            assert.deepStrictEqual(recorded, [
+                ['SpecificCharacterSet', ''],
+                ['StudyDate', 'ISO 2022 IR 13\\ISO 2022 IR 87'],
+            ]);
         });
     });
 });

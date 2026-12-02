@@ -620,50 +620,9 @@ describe('The utf8 flow', () => {
             shortToBytesLE(0x002c),
             padToEvenLength(
                 Buffer.from([
-                    0x48,
-                    0x6f,
-                    0x6e,
-                    0x67,
-                    0x5e,
-                    0x47,
-                    0x69,
-                    0x6c,
-                    0x64,
-                    0x6f,
-                    0x6e,
-                    0x67,
-                    0x3d,
-                    0x1b,
-                    0x24,
-                    0x29,
-                    0x43,
-                    0xfb,
-                    0xf3,
-                    0x5e,
-                    0x1b,
-                    0x24,
-                    0x29,
-                    0x43,
-                    0xd1,
-                    0xce,
-                    0xd4,
-                    0xd7,
-                    0x3d,
-                    0x1b,
-                    0x24,
-                    0x29,
-                    0x43,
-                    0xc8,
-                    0xab,
-                    0x5e,
-                    0x1b,
-                    0x24,
-                    0x29,
-                    0x43,
-                    0xb1,
-                    0xe6,
-                    0xb5,
-                    0xbf,
+                    0x48, 0x6f, 0x6e, 0x67, 0x5e, 0x47, 0x69, 0x6c, 0x64, 0x6f, 0x6e, 0x67, 0x3d, 0x1b, 0x24, 0x29,
+                    0x43, 0xfb, 0xf3, 0x5e, 0x1b, 0x24, 0x29, 0x43, 0xd1, 0xce, 0xd4, 0xd7, 0x3d, 0x1b, 0x24, 0x29,
+                    0x43, 0xc8, 0xab, 0x5e, 0x1b, 0x24, 0x29, 0x43, 0xb1, 0xe6, 0xb5, 0xbf,
                 ]),
                 VR.PN,
             ),
@@ -829,6 +788,81 @@ describe('The utf8 flow', () => {
                 .expectFragment(4)
                 .expectValueChunk(Buffer.from([1, 2, 3, 4]))
                 .expectFragmentsDelimitation()
+                .expectDicomComplete();
+        });
+    });
+
+    it('should handle nested SpecificCharacterSet overrides', () => {
+        // text encoded as ISO_IR 101 (ISO-8859-2) and ISO_IR 100 (ISO-8859-1), respectively
+        const lodz = Buffer.from([0xa3, 0xf3, 0x64, 0xbc]); // Łódź
+        const gdansk = Buffer.from([0x47, 0x64, 0x61, 0xf1, 0x73, 0x6b]); // Gdańsk
+        const torun = Buffer.from([0x54, 0x6f, 0x72, 0x75, 0xf1]); // Toruń
+        const vasteras = Buffer.from([0x56, 0xe4, 0x73, 0x74, 0x65, 0x72, 0xe5, 0x73]); // Västerås
+        const amal = Buffer.from([0xc5, 0x6d, 0xe5, 0x6c]); // Åmål
+
+        const bytes = concatv(
+            data.element(Tag.SpecificCharacterSet, 'ISO_IR 101'),
+            data.element(Tag.InstitutionAddress, lodz),
+            data.sequence(Tag.DerivationCodeSequence),
+            item(), // item 1 with own SpecificCharacterSet
+            data.element(Tag.SpecificCharacterSet, 'ISO_IR 100'),
+            data.element(Tag.InstitutionAddress, vasteras),
+            data.sequence(Tag.DerivationCodeSequence),
+            item(),
+            data.element(Tag.InstitutionAddress, amal),
+            itemDelimitation(),
+            sequenceDelimitation(),
+            itemDelimitation(),
+            item(), // item 2 without SpecificCharacterSet - inherit from top
+            data.element(Tag.InstitutionAddress, gdansk),
+            itemDelimitation(),
+            sequenceDelimitation(),
+            data.element(Tag.PersonAddress, torun),
+        );
+
+        const flow = pipe(parseFlow(2), toUtf8Flow()); // split values into several chunks
+
+        return util.testParts(bytes, flow, (parts) => {
+            util.partProbe(parts)
+                .expectHeader(Tag.SpecificCharacterSet)
+                .expectValueChunk(Buffer.from('ISO_IR 192'))
+                .expectHeader(Tag.InstitutionAddress)
+                .expectValueChunk(Buffer.from('Łódź ')) // padded to even length
+                .expectSequence(Tag.DerivationCodeSequence)
+                .expectItem()
+                .expectHeader(Tag.InstitutionAddress)
+                .expectValueChunk(Buffer.from('Västerås'))
+                .expectSequence(Tag.DerivationCodeSequence)
+                .expectItem()
+                .expectHeader(Tag.InstitutionAddress)
+                .expectValueChunk(Buffer.from('Åmål'))
+                .expectItemDelimitation()
+                .expectSequenceDelimitation()
+                .expectItemDelimitation()
+                .expectItem()
+                .expectHeader(Tag.InstitutionAddress)
+                .expectValueChunk(Buffer.from('Gdańsk ')) // padded to even length
+                .expectItemDelimitation()
+                .expectSequenceDelimitation()
+                .expectHeader(Tag.PersonAddress)
+                .expectValueChunk(Buffer.from('Toruń'))
+                .expectDicomComplete();
+        });
+    });
+
+    it('should not add extra padding to values that were already padded', () => {
+        const skane = padToEvenLength(Buffer.from([0x53, 0x6b, 0xe5, 0x6e, 0x65]), VR.ST); // "Skåne "
+        const bytes = concat(
+            data.element(Tag.SpecificCharacterSet, 'ISO_IR 100'),
+            data.element(Tag.InstitutionAddress, skane),
+        );
+
+        return util.testParts(bytes, pipe(parseFlow(), toUtf8Flow()), (parts) => {
+            util.partProbe(parts)
+                .expectHeader(Tag.SpecificCharacterSet)
+                .expectValueChunk(Buffer.from('ISO_IR 192'))
+                .expectHeader(Tag.InstitutionAddress, VR.ST, 6)
+                .expectValueChunk(Buffer.from('Skåne')) // 6 bytes in UTF-8, no padding needed
                 .expectDicomComplete();
         });
     });

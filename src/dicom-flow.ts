@@ -1,5 +1,6 @@
 import { Transform } from 'stream';
-import { emptyBuffer, indeterminateLength, isGroupLength, pipe } from './base';
+import { concat, emptyBuffer, indeterminateLength, isGroupLength, pipe } from './base';
+import { CharacterSets, defaultCharacterSet } from './character-sets';
 import { appendFlow, flatMapFlow, identityFlow, prependFlow } from './flows';
 import {
     DeflatedChunk,
@@ -441,5 +442,58 @@ export const GroupLengthWarnings = (Super: any): any =>
                 );
             }
             return super.onItem(part);
+        }
+    };
+
+/**
+ * This mixin keeps track of the character sets in effect, as given by the SpecificCharacterSet attribute. A
+ * SpecificCharacterSet inside a sequence item applies to that item and to any items nested in it, while items without
+ * one inherit the character sets of the enclosing dataset. If no SpecificCharacterSet applies, or its value is empty,
+ * the default character repertoire is used.
+ *
+ * Depends on GuaranteedValueEvent, GuaranteedDelimitationEvents, InFragments
+ */
+export const CharacterSetTracking = (Super: any): any =>
+    class extends Super {
+        // the top of the stack is at index 0, the bottom entry represents the top-level dataset
+        private characterSetStack: CharacterSets[] = [undefined];
+        private inSpecificCharacterSet = false;
+        private specificCharacterSetValue: Buffer = emptyBuffer;
+
+        public characterSets(): CharacterSets {
+            return this.characterSetStack.find((cs) => cs !== undefined) || defaultCharacterSet;
+        }
+
+        public onHeader(part: HeaderPart): DicomPart[] {
+            this.inSpecificCharacterSet = part.tag === Tag.SpecificCharacterSet;
+            return super.onHeader(part);
+        }
+        public onValueChunk(part: ValueChunk): DicomPart[] {
+            if (this.inSpecificCharacterSet && !this.inFragments) {
+                this.specificCharacterSetValue = concat(this.specificCharacterSetValue, part.bytes);
+                if (part.last) {
+                    // the first SpecificCharacterSet in a dataset wins, also if its value is empty
+                    if (this.characterSetStack[0] === undefined) {
+                        this.characterSetStack[0] = CharacterSets.fromBytes(this.specificCharacterSetValue);
+                    }
+                    this.inSpecificCharacterSet = false;
+                    this.specificCharacterSetValue = emptyBuffer;
+                }
+            }
+            return super.onValueChunk(part);
+        }
+        public onItem(part: ItemPart): DicomPart[] {
+            if (!this.inFragments) {
+                this.characterSetStack.unshift(undefined);
+            }
+            return super.onItem(part);
+        }
+        public onItemDelimitation(part: ItemDelimitationPart): DicomPart[] {
+            if (this.characterSetStack.length > 1) {
+                this.characterSetStack.shift();
+            } else {
+                console.warn('Item delimitation without a matching item, ignoring');
+            }
+            return super.onItemDelimitation(part);
         }
     };
