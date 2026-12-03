@@ -22,12 +22,13 @@ import { VR } from './vr';
 import { PersonName } from './person-name';
 
 export function parseZoneOffset(s: string): ZoneOffset {
+    s = s.replace(':', '');
     if (s.length < 5) {
         return undefined;
     }
     try {
         return ZoneOffset.ofTotalMinutes(
-            parseInt(s.slice(0, 1) + (parseInt(s.slice(1, 3), 10) * 60 + parseInt(s.slice(4, 6), 10)), 10),
+            parseInt(s.slice(0, 1) + (parseInt(s.slice(1, 3), 10) * 60 + parseInt(s.slice(3, 5), 10)), 10),
         );
     } catch (error) {
         return undefined;
