@@ -36,7 +36,7 @@ import { VR } from '../src/vr';
 import * as data from './test-data';
 import { CharacterSets } from '../src/character-sets';
 import { PersonName } from '../src/person-name';
-import { Elements } from '../src/elements';
+import { Elements, parseZoneOffset } from '../src/elements';
 
 function create(...elems: ElementSet[]): Elements {
     return elems.reduce((e, s) => e.setElementSet(s), Elements.empty());
@@ -482,8 +482,9 @@ describe('Elements', () => {
     });
 
     it('should update character sets', () => {
-        const updatedCs1 = elements.setCharacterSets(CharacterSets.fromBytes(Buffer.from('\\ISO 2022 IR 127')))
-            .characterSets;
+        const updatedCs1 = elements.setCharacterSets(
+            CharacterSets.fromBytes(Buffer.from('\\ISO 2022 IR 127')),
+        ).characterSets;
         assert.equal(updatedCs1.charsets.trim(), '\\ISO 2022 IR 127');
         const updatedCs2 = elements.setElementSet(
             new ValueElement(Tag.SpecificCharacterSet, VR.CS, Value.fromString(VR.CS, '\\ISO 2022 IR 13')),
@@ -684,5 +685,28 @@ describe('Elements data classes', () => {
             new Fragments(Tag.PixelData, VR.OW, [], [new Fragment(4, Value.fromBytes(VR.OW, [1, 2, 3, 4]))]).toString(),
             1,
         );
+    });
+});
+
+describe('Parsing zone offsets', () => {
+    it('should parse offsets on the format +HHMM', () => {
+        assert.strictEqual(parseZoneOffset('+0200').toString(), '+02:00');
+        assert.strictEqual(parseZoneOffset('+0000').toString(), 'Z');
+        assert.strictEqual(parseZoneOffset('+0530').toString(), '+05:30');
+        assert.strictEqual(parseZoneOffset('-0330').toString(), '-03:30');
+    });
+
+    it('should parse offsets on the format +HH:MM (albeit its not DICOM)', () => {
+        assert.strictEqual(parseZoneOffset('+04:00').toString(), '+04:00');
+        assert.strictEqual(parseZoneOffset('-03:30').toString(), '-03:30');
+    });
+
+    it('should ignore trailing padding', () => {
+        assert.strictEqual(parseZoneOffset('+0200 ').toString(), '+02:00');
+    });
+
+    it('should return undefined for invalid strings', () => {
+        assert.strictEqual(parseZoneOffset('+020'), undefined);
+        assert.strictEqual(parseZoneOffset('bad zone offset string'), undefined);
     });
 });
